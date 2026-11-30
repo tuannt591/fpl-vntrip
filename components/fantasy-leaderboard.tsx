@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Image from "next/image";
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Trophy } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, RefreshCw, Search, Trophy } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { ManagerAccordionList } from './ui/manager-accordion-list';
@@ -20,10 +19,10 @@ import {
   TeamStats,
   TeamWeeklyData,
   ManagerGameweekStatsData,
-  WeeklyTeamResult,
 } from '@/types/fantasy';
 import { VNTRIP_LEAGUE_ID, CURRENT_PHASE } from '@/lib/fpl-config';
 import { primaryPageContainerClassName } from "@/lib/page-layout";
+import { computeWinProbability, type ProbabilityPlayer } from "@/lib/win-probability";
 import {
   getCachedFantasyLeaderboardData,
   loadFantasyLeaderboardData,
@@ -73,7 +72,8 @@ const calculateTeamStats = (entries: LeaderboardEntry[]): TeamStats[] => {
       totalPlayed,
       totalPlayedMax,
     };
-  }).sort((a, b) => b.averagePoints - a.averagePoints);
+  });
+  // Keep the TEAMS order (Vinno left, Americano right) - no sorting by points.
 };
 
 // Team color mapping
@@ -108,10 +108,14 @@ type RemainingPlayer = {
   name: string;
   copies: number;
   captainCopies: number;
+  /** Summed effective multipliers of this player in the team. */
   effectiveWeight: number;
-  estimatedPoints: number;
   availability: number;
-  fixtureCount: number;
+  /** Fixtures not started yet / currently being played (player on the pitch). */
+  notStartedFixtures: number;
+  liveRemaining: number[];
+  /** Expected points of a full fixture when the player plays. */
+  meanPerFixture: number;
   fixtures: string[];
 };
 
@@ -123,73 +127,56 @@ type TeamLiveScenario = {
   players: RemainingPlayer[];
 };
 
-type TeamHistoryWeek = WeeklyTeamResult & {
-  gw: number;
-  opponent: WeeklyTeamResult | null;
-};
 
-function getTeamResultPresentation(result: WeeklyTeamResult['result']) {
-  if (result === 'win') {
-    return {
-      label: 'Thắng',
-      shortLabel: 'W',
-      badgeClass: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-      markerClass: 'bg-emerald-500',
-    };
-  }
-  if (result === 'loss') {
-    return {
-      label: 'Thua',
-      shortLabel: 'L',
-      badgeClass: 'bg-destructive/10 text-destructive',
-      markerClass: 'bg-destructive',
-    };
-  }
+const H2H_WIN_CLASS = {
+  left: "bg-red-500/15 text-red-800 dark:text-red-200",
+  right: "bg-violet-500/15 text-violet-800 dark:text-violet-200",
+} as const;
+
+
+/** Fixtures of this pick still able to add points: not started, or in progress with the player on. */
+function getOpenFixtures(pick: LeaderboardEntry['picks'][number]) {
+  const explain: any[] = pick.explain ?? [];
+  const notStarted = explain.filter(
+    (fixture) => fixture.match_status === PlayerMatchStatus.NOT_STARTED,
+  );
+  const live = explain.filter((fixture) => fixture.match_status === PlayerMatchStatus.PLAYING);
   return {
-    label: 'Hòa',
-    shortLabel: 'D',
-    badgeClass: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
-    markerClass: 'bg-amber-500',
-  };
-}
-
-function hasNotStartedFixture(pick: LeaderboardEntry['picks'][number]) {
-  return (pick.explain ?? []).some(
-    (fixture: any) => fixture.match_status === PlayerMatchStatus.NOT_STARTED,
-  );
-}
-
-function getRemainingFixtureNames(pick: LeaderboardEntry['picks'][number]) {
-  return Array.from(
-    new Set(
-      (pick.explain ?? [])
-        .filter((fixture: any) => fixture.match_status === PlayerMatchStatus.NOT_STARTED)
-        .map((fixture: any) => fixture.fixture_name)
-        .filter((name: unknown): name is string => typeof name === 'string'),
+    notStarted,
+    // Share of the match still to play (fixture minutes stay at 90 in stoppage time).
+    liveRemaining: live.map((fixture) => Math.max(0, 90 - (Number(fixture.minutes) || 0)) / 90),
+    names: Array.from(
+      new Set(
+        [...notStarted, ...live]
+          .map((fixture) => fixture.fixture_name)
+          .filter((name: unknown): name is string => typeof name === 'string'),
+      ),
     ),
-  );
-}
-
-function getRemainingFixtureCount(pick: LeaderboardEntry['picks'][number]) {
-  return (pick.explain ?? []).filter(
-    (fixture: any) => fixture.match_status === PlayerMatchStatus.NOT_STARTED,
-  ).length;
-}
-
-function getEstimatedPoints(pick: LeaderboardEntry['picks'][number]) {
-  const fixtureCount = Math.max(getRemainingFixtureCount(pick), 1);
-  const form = pick.projection?.form ?? 0;
-  const pointsPerGame = pick.projection?.pointsPerGame ?? 0;
-  const availability = (pick.projection?.chanceOfPlaying ?? 100) / 100;
-  const historicalAverage = form > 0 && pointsPerGame > 0
-    ? form * 0.7 + pointsPerGame * 0.3
-    : Math.max(form, pointsPerGame, 3);
-
-  return Math.max(0.5, Math.min(historicalAverage, 10)) * fixtureCount * availability;
+  };
 }
 
 function getAvailability(pick: LeaderboardEntry['picks'][number]) {
   return Math.max(0, Math.min(pick.projection?.chanceOfPlaying ?? 100, 100)) / 100;
+}
+
+/**
+ * Expected points of one full fixture when the player plays.
+ * Prefers FPL's ep_this (GW total incl. availability), else form / points per game.
+ */
+function getMeanPerFixture(pick: LeaderboardEntry['picks'][number]) {
+  const availability = getAvailability(pick);
+  const fixturesThisGw = Math.max((pick.explain ?? []).length, 1);
+  const fplExpected = pick.projection?.expectedPoints;
+  if (typeof fplExpected === 'number' && fplExpected > 0 && availability > 0) {
+    return Math.min(Math.max(fplExpected / fixturesThisGw / availability, 1), 15);
+  }
+
+  const form = pick.projection?.form ?? 0;
+  const pointsPerGame = pick.projection?.pointsPerGame ?? 0;
+  const historicalAverage = form > 0 && pointsPerGame > 0
+    ? form * 0.7 + pointsPerGame * 0.3
+    : Math.max(form, pointsPerGame, 3);
+  return Math.max(1, Math.min(historicalAverage, 10));
 }
 
 function calculateTeamLiveScenarios(entries: LeaderboardEntry[]): TeamLiveScenario[] {
@@ -202,7 +189,8 @@ function calculateTeamLiveScenarios(entries: LeaderboardEntry[]): TeamLiveScenar
       const isBenchBoost = member.activeChip === 'bboost';
 
       member.picks.forEach((pick) => {
-        if (!hasNotStartedFixture(pick)) return;
+        const open = getOpenFixtures(pick);
+        if (open.notStarted.length === 0 && open.liveRemaining.length === 0) return;
 
         const canScore =
           isBenchBoost || pick.position <= 11 || pick.isAutoSubIn === true;
@@ -211,17 +199,13 @@ function calculateTeamLiveScenarios(entries: LeaderboardEntry[]): TeamLiveScenar
 
         remainingScoringSlots += 1;
         const existing = playerMap.get(pick.element);
-        const fixtures = getRemainingFixtureNames(pick);
-        const fixtureCount = getRemainingFixtureCount(pick);
-        const estimatedPoints = getEstimatedPoints(pick);
-        const availability = getAvailability(pick);
-        const effectiveWeight = pick.multiplier || 1;
+        // Effective multiplier from the API (2/3 for captain, 1 otherwise).
+        const effectiveWeight = pick.multiplier ?? 1;
 
         if (existing) {
           existing.copies += 1;
           if (pick.is_captain) existing.captainCopies += 1;
           existing.effectiveWeight += effectiveWeight;
-          existing.fixtures = Array.from(new Set([...existing.fixtures, ...fixtures]));
           return;
         }
 
@@ -231,10 +215,11 @@ function calculateTeamLiveScenarios(entries: LeaderboardEntry[]): TeamLiveScenar
           copies: 1,
           captainCopies: pick.is_captain ? 1 : 0,
           effectiveWeight,
-          estimatedPoints,
-          availability,
-          fixtureCount,
-          fixtures,
+          availability: getAvailability(pick),
+          notStartedFixtures: open.notStarted.length,
+          liveRemaining: open.liveRemaining,
+          meanPerFixture: getMeanPerFixture(pick),
+          fixtures: open.names,
         });
       });
     });
@@ -254,78 +239,49 @@ function calculateTeamLiveScenarios(entries: LeaderboardEntry[]): TeamLiveScenar
 type ComebackAnalysis = {
   winChances: Record<string, number>;
   drawChance: number;
+  /** Players whose result decides the matchup most (biggest ownership gap × spread). */
+  keyPlayers: { element: number; name: string; team: string; difference: number }[];
 };
 
-function samplePoisson(lambda: number) {
-  const limit = Math.exp(-Math.max(0, Math.min(lambda, 8)));
-  let count = 0;
-  let product = 1;
-
-  do {
-    count += 1;
-    product *= Math.random();
-  } while (product > limit && count < 20);
-
-  return count - 1;
-}
-
-function samplePlayerPoints(player: RemainingPlayer) {
-  if (Math.random() > player.availability) return 0;
-
-  const expectedPerFixture = player.estimatedPoints /
-    Math.max(player.fixtureCount * player.availability, 1);
-  let total = 0;
-
-  for (let fixture = 0; fixture < player.fixtureCount; fixture += 1) {
-    // A small appearance base plus a high-variance attacking return component.
-    const appearancePoints = Math.random() < 0.78 ? 2 : 1;
-    const returnEvents = samplePoisson(Math.max(0, (expectedPerFixture - 2.2) / 4));
-    const bonus = returnEvents > 0 && Math.random() < 0.42 ? Math.ceil(Math.random() * 2) : 0;
-    total += appearancePoints + returnEvents * 4 + bonus;
-  }
-
-  return Math.min(total, 25 * player.fixtureCount);
-}
-
-function runComebackSimulation(teams: TeamLiveScenario[], trials = 10_000): ComebackAnalysis | null {
+/** Exact win / draw probability of the two teams (see lib/win-probability). */
+function analyseMatchup(teams: TeamLiveScenario[]): ComebackAnalysis | null {
   if (teams.length !== 2) return null;
+  const [teamA, teamB] = teams;
 
-  const players = new Map<number, RemainingPlayer>();
-  teams.forEach((team) => {
-    team.players.forEach((player) => {
-      if (!players.has(player.element)) players.set(player.element, player);
-    });
-  });
+  const byElement = new Map<number, ProbabilityPlayer>();
+  const add = (player: RemainingPlayer, side: "A" | "B") => {
+    const current = byElement.get(player.element) ?? {
+      element: player.element,
+      name: player.name,
+      weightA: 0,
+      weightB: 0,
+      availability: player.availability,
+      notStartedFixtures: player.notStartedFixtures,
+      liveRemaining: player.liveRemaining,
+      meanPerFixture: player.meanPerFixture,
+    };
+    if (side === "A") current.weightA += player.effectiveWeight;
+    else current.weightB += player.effectiveWeight;
+    byElement.set(player.element, current);
+  };
+  teamA.players.forEach((player) => add(player, "A"));
+  teamB.players.forEach((player) => add(player, "B"));
 
-  const wins = teams.map(() => 0);
-  let draws = 0;
-
-  for (let trial = 0; trial < trials; trial += 1) {
-    const sampledPoints = new Map<number, number>();
-    players.forEach((player) => {
-      sampledPoints.set(player.element, samplePlayerPoints(player));
-    });
-
-    const finalScores = teams.map((team) =>
-      team.currentPoints + team.players.reduce(
-        (sum, player) => sum + (sampledPoints.get(player.element) ?? 0) * player.effectiveWeight,
-        0,
-      ),
-    );
-
-    if (finalScores[0] === finalScores[1]) draws += 1;
-    else if (finalScores[0] > finalScores[1]) wins[0] += 1;
-    else wins[1] += 1;
-  }
-
-  const winChances: Record<string, number> = {};
-  teams.forEach((team, index) => {
-    winChances[team.name] = wins[index] / trials;
-  });
+  const result = computeWinProbability(
+    teamA.currentPoints,
+    teamB.currentPoints,
+    Array.from(byElement.values()),
+  );
 
   return {
-    winChances,
-    drawChance: draws / trials,
+    winChances: { [teamA.name]: result.winA, [teamB.name]: result.winB },
+    drawChance: result.draw,
+    keyPlayers: result.keyPlayers.map((player) => ({
+      element: player.element,
+      name: player.name,
+      team: player.difference > 0 ? teamA.name : teamB.name,
+      difference: Math.abs(player.difference),
+    })),
   };
 }
 
@@ -355,7 +311,6 @@ export const FantasyLeaderboard = () => {
     () => initialData?.managerGameweekStats ?? null,
   );
   const [selectedTeamDialog, setSelectedTeamDialog] = useState<string | null>(null);
-  const [expandedTeamWeek, setExpandedTeamWeek] = useState<number | null>(null);
   const [isScenarioOpen, setIsScenarioOpen] = useState(false);
   const [selectedScenarioTeam, setSelectedScenarioTeam] = useState<string | null>(null);
   const [showAllScenarioPlayers, setShowAllScenarioPlayers] = useState(false);
@@ -363,6 +318,10 @@ export const FantasyLeaderboard = () => {
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("all");
   const [managerQuery, setManagerQuery] = useState("");
   const [hasLoadedData, setHasLoadedData] = useState(() => Boolean(initialData));
+  const [missingEntries, setMissingEntries] = useState<{ entry: number; manager: string }[]>(
+    () => initialData?.missingEntries ?? [],
+  );
+  const [dataWarnings, setDataWarnings] = useState<string[]>(() => initialData?.warnings ?? []);
   const [refreshResult, setRefreshResult] = useState<"idle" | "updated">("idle");
   const forceReloadRef = useRef(false);
   const refreshResultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -404,6 +363,8 @@ export const FantasyLeaderboard = () => {
       setTeamStats(calculateTeamStats(result.entries));
       setTeamWeeklyData(result.teamWeeklyData ?? null);
       setManagerGameweekStats(result.managerGameweekStats ?? null);
+      setMissingEntries(result.missingEntries ?? []);
+      setDataWarnings(result.warnings ?? []);
       setHasLoadedData(true);
     };
 
@@ -446,42 +407,34 @@ export const FantasyLeaderboard = () => {
     };
   }, [currentLeagueId, reloadKey, selectedGW]);
 
-  // Get record for selected team in dialog
-  const selectedTeamRecord = selectedTeamDialog && teamWeeklyData
-    ? teamWeeklyData.teamRecords[selectedTeamDialog]
-    : null;
-
-  const selectedTeamWeeks = useMemo<TeamHistoryWeek[]>(() => {
-    if (!selectedTeamDialog || !teamWeeklyData) return [];
-
-    return [...teamWeeklyData.weeklyResults]
+  // Head-to-head history: one row per finalised GW, first team always on the left.
+  const headToHead = useMemo(() => {
+    const [leftTeam, rightTeam] = TEAMS;
+    const weeks = [...(teamWeeklyData?.weeklyResults ?? [])]
       .reverse()
       .flatMap((week) => {
-        const team = week.teams.find((item) => item.name === selectedTeamDialog);
-        if (!team) return [];
-
+        const left = week.teams.find((team) => team.name === leftTeam.name);
+        const right = week.teams.find((team) => team.name === rightTeam.name);
+        if (!left || !right) return [];
+        const winner: "left" | "right" | "draw" =
+          left.points === right.points ? "draw" : left.points > right.points ? "left" : "right";
         return [{
-          ...team,
           gw: week.gw,
-          opponent: week.teams.find((item) => item.name !== selectedTeamDialog) ?? null,
+          leftPoints: left.points,
+          rightPoints: right.points,
+          winner,
         }];
       });
-  }, [selectedTeamDialog, teamWeeklyData]);
-  const selectedTeamSummary = useMemo(() => {
-    const totalPoints = selectedTeamWeeks.reduce((sum, week) => sum + week.points, 0);
 
     return {
-      totalPoints,
-      averagePoints: selectedTeamWeeks.length
-        ? Math.round(totalPoints / selectedTeamWeeks.length)
-        : 0,
-      form: selectedTeamWeeks.slice(0, 5),
+      left: leftTeam.name,
+      right: rightTeam.name,
+      weeks,
+      leftWins: weeks.filter((week) => week.winner === "left").length,
+      rightWins: weeks.filter((week) => week.winner === "right").length,
+      draws: weeks.filter((week) => week.winner === "draw").length,
     };
-  }, [selectedTeamWeeks]);
-  const managersByEntryId = useMemo(
-    () => new Map(leaderboardData.map((entry) => [entry.entry, entry])),
-    [leaderboardData],
-  );
+  }, [teamWeeklyData]);
   const filteredLeaderboardData = leaderboardData.filter((entry) => {
     const matchesTeam = teamFilter === "all" || entry.team === teamFilter;
     const query = managerQuery.trim().toLocaleLowerCase();
@@ -498,6 +451,15 @@ export const FantasyLeaderboard = () => {
     teamStats.length === 2
       ? Math.abs(teamStats[0].totalPoints - teamStats[1].totalPoints)
       : 0;
+  // Teams no longer swap sides, so the gap badge points at the leading team.
+  const leadingTeamIndex =
+    teamStats.length === 2 && teamPointGap > 0
+      ? teamStats[0].totalPoints > teamStats[1].totalPoints ? 0 : 1
+      : null;
+  const leadingTeamColor =
+    leadingTeamIndex !== null
+      ? TEAM_COLORS[getTeamShortName(teamStats[leadingTeamIndex].name)]?.text
+      : undefined;
   const selectedGameweek = selectedGW || currentGW;
   const teamLiveScenarios = useMemo(
     () => calculateTeamLiveScenarios(leaderboardData),
@@ -509,7 +471,7 @@ export const FantasyLeaderboard = () => {
   const canShowScenario =
     selectedGameweek === currentGW && hasRemainingFixture && teamLiveScenarios.length === 2;
   const comebackAnalysis = useMemo(
-    () => (hasRemainingFixture ? runComebackSimulation(teamLiveScenarios) : null),
+    () => (hasRemainingFixture ? analyseMatchup(teamLiveScenarios) : null),
     [hasRemainingFixture, teamLiveScenarios],
   );
   const activeScenarioTeam =
@@ -682,6 +644,26 @@ export const FantasyLeaderboard = () => {
                 </div>
               )}
 
+              {(missingEntries.length > 0 || dataWarnings.length > 0) && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-amber-400/[0.08] p-3 text-sm text-amber-800 dark:text-amber-300">
+                  <div className="space-y-1">
+                    {missingEntries.length > 0 && (
+                      <p>
+                        Không tải được dữ liệu của{" "}
+                        <strong>{missingEntries.map((item) => item.manager).join(", ")}</strong>
+                        {" "}từ FPL, điểm đội chưa đầy đủ.
+                      </p>
+                    )}
+                    {dataWarnings.map((warning) => (
+                      <p key={warning}>{warning}</p>
+                    ))}
+                  </div>
+                  <Button type="button" size="sm" variant="outline" onClick={reloadData}>
+                    Tải lại
+                  </Button>
+                </div>
+              )}
+
               {activeTab === "teams" && teamStats.length > 0 && currentLeagueId === VNTRIP_LEAGUE_ID && (
                 <section className="mb-5 overflow-hidden rounded-3xl border bg-card shadow-[0_16px_34px_-30px_hsl(var(--foreground)/0.45)]">
                   <div className="flex items-center justify-between gap-2 border-b bg-muted/35 px-3 py-2 text-xs sm:px-4">
@@ -751,11 +733,8 @@ export const FantasyLeaderboard = () => {
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setExpandedTeamWeek(null);
-                                    setSelectedTeamDialog(shortName);
-                                  }}
-                                  aria-label={`Xem lịch sử đối đầu của ${team.name}`}
+                                  onClick={() => setSelectedTeamDialog(shortName)}
+                                  aria-label="Xem lịch sử đối đầu"
                                   title="Xem lịch sử đối đầu"
                                   className="-mr-1 inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md px-1 text-[10px] font-semibold text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 sm:text-xs"
                                 >
@@ -771,8 +750,17 @@ export const FantasyLeaderboard = () => {
                       );
                     })}
                     {teamStats.length === 2 && (
-                      <span className="pointer-events-none absolute left-1/2 top-1/2 z-10 flex h-9 min-w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border bg-background px-1.5 font-mono text-xs font-black shadow-sm">
+                      <span
+                        className={`pointer-events-none absolute left-1/2 top-1/2 z-10 flex h-9 min-w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-0.5 rounded-full border bg-background px-1.5 font-mono text-xs font-black shadow-sm ${leadingTeamColor ?? ""}`}
+                        aria-label={
+                          leadingTeamIndex === null
+                            ? "Hai đội bằng điểm"
+                            : `${teamStats[leadingTeamIndex].name} dẫn ${teamPointGap} điểm`
+                        }
+                      >
+                        {leadingTeamIndex === 0 && <ChevronLeft className="h-3 w-3" aria-hidden />}
                         {teamPointGap ? `+${teamPointGap}` : "="}
+                        {leadingTeamIndex === 1 && <ChevronRight className="h-3 w-3" aria-hidden />}
                       </span>
                     )}
                   </div>
@@ -872,7 +860,7 @@ export const FantasyLeaderboard = () => {
             <DialogHeader className="pr-9 text-left">
               <DialogTitle>Cầu thủ còn lại & xác suất</DialogTitle>
               <DialogDescription>
-                GW {selectedGameweek} · Chỉ tính các cầu thủ còn fixture chưa bắt đầu.
+                GW {selectedGameweek} · Tính các cầu thủ còn trận chưa đá hoặc đang đá.
               </DialogDescription>
             </DialogHeader>
           </div>
@@ -909,6 +897,26 @@ export const FantasyLeaderboard = () => {
                       : [teamSummary];
                   })}
                 </div>
+
+                {comebackAnalysis.keyPlayers.length > 0 && (
+                  <div className="mt-3 border-t pt-2.5">
+                    <p className="text-[11px] font-semibold text-muted-foreground">Cầu thủ quyết định</p>
+                    <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                      {comebackAnalysis.keyPlayers.map((player) => (
+                        <li
+                          key={player.element}
+                          title={`${player.team} sở hữu nhiều hơn ${player.difference} suất (tính cả hệ số đội trưởng)`}
+                          className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px]"
+                        >
+                          <span className="font-bold">{player.name}</span>
+                          <span className={`font-mono font-bold ${TEAM_COLORS[player.team]?.text ?? ""}`}>
+                            {player.team} +{player.difference}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </section>
             )}
 
@@ -959,7 +967,7 @@ export const FantasyLeaderboard = () => {
                     </p>
                   </div>
                   <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-[10px] font-bold text-muted-foreground">
-                    {activeScenarioTeam.remainingScoringSlots} lượt chưa đá
+                    {activeScenarioTeam.remainingScoringSlots} lượt còn đá
                   </span>
                 </div>
 
@@ -983,8 +991,8 @@ export const FantasyLeaderboard = () => {
                               </p>
                             )}
                           </div>
-                          <span className="shrink-0 rounded-full bg-background px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                            chưa đá
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${player.liveRemaining.length > 0 ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-background text-muted-foreground"}`}>
+                            {player.liveRemaining.length > 0 ? "đang đá" : "chưa đá"}
                           </span>
                         </li>
                       ))}
@@ -1016,19 +1024,13 @@ export const FantasyLeaderboard = () => {
       <Dialog
         open={!!selectedTeamDialog}
         onOpenChange={(open) => {
-          if (!open) {
-            setExpandedTeamWeek(null);
-            setSelectedTeamDialog(null);
-          }
+          if (!open) setSelectedTeamDialog(null);
         }}
       >
         <DialogContent
           bottomSheet
           overlayClassName="!bg-black/40 backdrop-blur-sm"
-          onMobileSwipeDown={() => {
-            setExpandedTeamWeek(null)
-            setSelectedTeamDialog(null)
-          }}
+          onMobileSwipeDown={() => setSelectedTeamDialog(null)}
           className="flex max-h-[88dvh] max-w-none flex-col gap-0 overflow-hidden rounded-t-[1.75rem] border-x-0 border-b-0 p-0 shadow-2xl max-sm:data-[state=closed]:![--tw-exit-scale:1] max-sm:data-[state=closed]:![--tw-exit-translate-x:0] max-sm:data-[state=closed]:![--tw-exit-translate-y:100%] max-sm:data-[state=open]:![--tw-enter-scale:1] max-sm:data-[state=open]:![--tw-enter-translate-x:0] max-sm:data-[state=open]:![--tw-enter-translate-y:100%] [&>button]:right-4 [&>button]:top-4 [&>button]:z-10 [&>button]:rounded-full [&>button]:bg-background/85 [&>button]:p-1 [&>button]:shadow-sm sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:max-w-xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:border"
         >
           <div className="shrink-0 border-b bg-background/95 px-4 pb-3 pt-0 backdrop-blur sm:px-6 sm:pt-5">
@@ -1040,228 +1042,87 @@ export const FantasyLeaderboard = () => {
               <span className="bottom-sheet-drag-indicator" />
             </div>
             <DialogHeader className="pr-10 text-left">
-              <div className="flex items-center gap-3">
-                <span
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-sm font-black ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.bg : 'bg-muted'} ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.text : 'text-foreground'}`}
-                >
-                  {selectedTeamDialog?.charAt(0)}
-                </span>
-                <div className="min-w-0">
-                  <DialogTitle className={`truncate text-lg font-black tracking-tight ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.text : ''}`}>
-                    {selectedTeamDialog}
-                  </DialogTitle>
-                  <DialogDescription className="mt-0.5 text-xs">
-                    Thành tích đối đầu theo từng Gameweek
-                  </DialogDescription>
-                </div>
-              </div>
+              <DialogTitle className="text-lg font-black tracking-tight">Lịch sử đối đầu</DialogTitle>
+              <DialogDescription className="text-xs">
+                {headToHead.weeks.length > 0
+                  ? `GW ${headToHead.weeks[headToHead.weeks.length - 1].gw} – GW ${headToHead.weeks[0].gw}`
+                  : "Chưa có Gameweek hoàn tất"}
+              </DialogDescription>
             </DialogHeader>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:pb-6">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 sm:pb-6">
+            {/* Overall tally: Vinno 7 – 4 Americano · 1 hòa */}
             <section
-              className={`mt-4 overflow-hidden rounded-2xl border bg-gradient-to-br p-4 ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.surface : 'from-muted/70 to-transparent'} ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.border : 'border-border'}`}
-              aria-label="Tóm tắt thành tích"
+              aria-label="Tỉ số tổng"
+              className="mb-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 rounded-2xl border bg-muted/30 px-4 py-3"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                    Thành tích đối đầu
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {selectedTeamWeeks.length > 0
-                      ? `GW ${teamWeeklyData?.winLossStartGW ?? 1} – GW ${selectedTeamWeeks[0].gw}`
-                      : 'Chưa có Gameweek hoàn tất'}
-                  </p>
-                </div>
-                <span className="rounded-full border bg-background/80 px-2.5 py-1 font-mono text-[10px] font-bold text-muted-foreground shadow-sm">
-                  {selectedTeamWeeks.length} GW
-                </span>
+              <div className="min-w-0">
+                <p className={`truncate text-xs font-bold ${TEAM_COLORS[headToHead.left]?.text ?? ""}`}>{headToHead.left}</p>
+                <p className="font-mono text-2xl font-black">{headToHead.leftWins}</p>
               </div>
-
-              <dl className="mt-4 grid grid-cols-3 divide-x overflow-hidden rounded-xl border bg-background/75 shadow-sm">
-                <div className="px-2 py-2.5 text-center">
-                  <dt className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Thắng</dt>
-                  <dd className="mt-0.5 font-mono text-2xl font-black text-emerald-700 dark:text-emerald-300">{selectedTeamRecord?.wins ?? 0}</dd>
-                </div>
-                <div className="px-2 py-2.5 text-center">
-                  <dt className="text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">Hòa</dt>
-                  <dd className="mt-0.5 font-mono text-2xl font-black text-amber-700 dark:text-amber-300">{selectedTeamRecord?.mid ?? 0}</dd>
-                </div>
-                <div className="px-2 py-2.5 text-center">
-                  <dt className="text-[10px] font-bold uppercase tracking-wide text-destructive">Thua</dt>
-                  <dd className="mt-0.5 font-mono text-2xl font-black text-destructive">{selectedTeamRecord?.losses ?? 0}</dd>
-                </div>
-              </dl>
-
-              <div className="mt-3 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <p className="font-semibold text-foreground">Phong độ 5 GW gần nhất</p>
-                  <div className="mt-1.5 flex items-center gap-1.5" aria-label="Phong độ 5 Gameweek gần nhất">
-                    {selectedTeamSummary.form.length > 0 ? (
-                      selectedTeamSummary.form.map((week) => {
-                        const result = getTeamResultPresentation(week.result);
-                        return (
-                          <span
-                            key={week.gw}
-                            title={`GW ${week.gw}: ${result.label}`}
-                            className={`flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-black ${result.badgeClass}`}
-                          >
-                            {result.shortLabel}
-                          </span>
-                        );
-                      })
-                    ) : (
-                      <span className="text-muted-foreground">Chưa có dữ liệu</span>
-                    )}
-                  </div>
-                </div>
-                <div className="shrink-0 text-right">
-                  <p className="font-mono text-base font-black text-foreground">{selectedTeamSummary.averagePoints}</p>
-                  <p className="text-[10px] font-medium text-muted-foreground">điểm TB/GW</p>
-                </div>
+              <p className="text-center text-[11px] leading-tight text-muted-foreground">
+                trận thắng
+                {headToHead.draws > 0 && <><br />{headToHead.draws} hòa</>}
+              </p>
+              <div className="min-w-0 text-right">
+                <p className={`truncate text-xs font-bold ${TEAM_COLORS[headToHead.right]?.text ?? ""}`}>{headToHead.right}</p>
+                <p className="font-mono text-2xl font-black">{headToHead.rightWins}</p>
               </div>
             </section>
 
-            <section className="mt-5" aria-labelledby="team-history-heading">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <div>
-                  <h3 id="team-history-heading" className="text-sm font-black">Lịch sử đối đầu</h3>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">Mới nhất hiển thị trước · chạm để xem điểm từng manager</p>
-                </div>
+            {headToHead.weeks.length === 0 ? (
+              <div className="rounded-2xl border border-dashed bg-muted/20 px-4 py-10 text-center">
+                <p className="text-sm font-semibold">Chưa có kết quả đối đầu</p>
+                <p className="mt-1 text-xs text-muted-foreground">Kết quả sẽ xuất hiện sau khi Gameweek được chốt điểm.</p>
               </div>
-
-              {selectedTeamWeeks.length === 0 ? (
-                <div className="rounded-2xl border border-dashed bg-muted/20 px-4 py-10 text-center">
-                  <p className="text-sm font-semibold">Chưa có kết quả đối đầu</p>
-                  <p className="mt-1 text-xs text-muted-foreground">Kết quả sẽ xuất hiện sau khi dữ liệu Gameweek được tổng hợp.</p>
+            ) : (
+              <div className="overflow-hidden rounded-2xl border" role="table" aria-label="Tỉ số từng Gameweek">
+                <div
+                  role="row"
+                  className="grid grid-cols-[40px_minmax(0,1fr)_40px_minmax(0,1fr)] items-center gap-1 border-b bg-muted/35 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.08em] text-muted-foreground"
+                >
+                  <span>GW</span>
+                  <span className={TEAM_COLORS[headToHead.left]?.text}>{headToHead.left}</span>
+                  <span />
+                  <span className={`text-right ${TEAM_COLORS[headToHead.right]?.text ?? ""}`}>{headToHead.right}</span>
                 </div>
-              ) : (
-                <ol className="space-y-2.5">
-                  {selectedTeamWeeks.map((week) => {
-                    const result = getTeamResultPresentation(week.result);
-                    const opponent = week.opponent;
-                    const pointDifference = opponent ? week.points - opponent.points : null;
-                    const isExpanded = expandedTeamWeek === week.gw;
-                    const matchupTeams = opponent
-                      ? [
-                        { name: selectedTeamDialog ?? week.name, points: week.points, members: week.members },
-                        { name: opponent.name, points: opponent.points, members: opponent.members },
-                      ]
-                      : [{ name: selectedTeamDialog ?? week.name, points: week.points, members: week.members }];
 
-                    return (
-                      <li key={week.gw}>
-                        <article className="overflow-hidden rounded-2xl border bg-card shadow-sm transition-shadow hover:shadow-md">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedTeamWeek(isExpanded ? null : week.gw)}
-                            aria-expanded={isExpanded}
-                            aria-controls={`team-week-details-${week.gw}`}
-                            className="relative block w-full p-3.5 text-left outline-none transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
-                          >
-                            <span className={`absolute bottom-0 left-0 top-0 w-1 ${result.markerClass}`} aria-hidden />
-                            <div className="flex items-center justify-between gap-3 pl-1.5">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-xs font-black text-muted-foreground">GW {week.gw}</span>
-                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${result.badgeClass}`}>{result.label}</span>
-                              </div>
-                              <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${isExpanded ? 'rotate-180' : ''}`} aria-hidden />
-                            </div>
+                {headToHead.weeks.map((week) => {
+                  const scoreClass = (side: "left" | "right") => {
+                    if (week.winner === "draw") {
+                      return "rounded-md bg-amber-500/15 px-2 py-0.5 font-black text-amber-800 dark:text-amber-200";
+                    }
+                    if (week.winner === side) {
+                      return `rounded-md px-2 py-0.5 font-black ${H2H_WIN_CLASS[side]}`;
+                    }
+                    return "px-2 font-semibold text-muted-foreground";
+                  };
+                  const trophy = <Trophy className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="Thắng" />;
 
-                            <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 pl-1.5">
-                              <div className="min-w-0">
-                                <p className={`truncate text-[11px] font-bold ${selectedTeamDialog ? TEAM_COLORS[selectedTeamDialog]?.text : 'text-foreground'}`}>{selectedTeamDialog}</p>
-                                <p className="mt-0.5 font-mono text-2xl font-black tracking-tight">{week.points.toLocaleString()}</p>
-                              </div>
-                              <span className="rounded-full border bg-muted/50 px-2 py-1 font-mono text-[10px] font-bold text-muted-foreground">VS</span>
-                              <div className="min-w-0 text-right">
-                                <p className={`truncate text-[11px] font-bold ${opponent ? TEAM_COLORS[opponent.name]?.text : 'text-muted-foreground'}`}>{opponent?.name ?? '—'}</p>
-                                <p className="mt-0.5 font-mono text-2xl font-black tracking-tight text-muted-foreground">{opponent?.points.toLocaleString() ?? '—'}</p>
-                              </div>
-                            </div>
-
-                            <p className="mt-2 pl-1.5 text-[11px] font-semibold text-muted-foreground">
-                              {pointDifference === null
-                                ? 'Chưa có dữ liệu đội đối thủ'
-                                : pointDifference === 0
-                                  ? 'Hai đội bằng điểm'
-                                  : pointDifference > 0
-                                    ? `Hơn ${pointDifference.toLocaleString()} điểm`
-                                    : `Kém ${Math.abs(pointDifference).toLocaleString()} điểm`}
-                            </p>
-                          </button>
-
-                          {isExpanded && (
-                            <div id={`team-week-details-${week.gw}`} className="border-t bg-muted/20 p-3.5">
-                              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">Điểm từng manager</p>
-                              <div className={`grid gap-2 ${matchupTeams.length > 1 ? 'sm:grid-cols-2' : ''}`}>
-                                {matchupTeams.map((team) => {
-                                  const teamColors = TEAM_COLORS[team.name];
-
-                                  return (
-                                    <section key={team.name} className="overflow-hidden rounded-xl border bg-background">
-                                      <header className="flex items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-2">
-                                        <div className="flex min-w-0 items-center gap-1.5">
-                                          <span className={`h-2 w-2 shrink-0 rounded-full ${teamColors?.bar ?? 'bg-primary'}`} aria-hidden />
-                                          <p className={`truncate text-xs font-black ${teamColors?.text ?? 'text-foreground'}`}>{team.name}</p>
-                                        </div>
-                                        <span className="shrink-0 rounded-md bg-background px-1.5 py-0.5 font-mono text-[10px] font-black text-foreground shadow-sm">
-                                          {team.points}
-                                        </span>
-                                      </header>
-                                      <ul className="divide-y">
-                                        {team.members.map((member) => {
-                                          const manager = managersByEntryId.get(member.entryId);
-                                          const managerName = manager?.manager ?? `Manager #${member.entryId}`;
-
-                                          return (
-                                            <li key={member.entryId} className="grid min-w-0 grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2 px-2.5 py-1.5">
-                                              {manager?.managerAvatar ? (
-                                                <Image
-                                                  src={manager.managerAvatar}
-                                                  alt={managerName}
-                                                  width={24}
-                                                  height={24}
-                                                  unoptimized
-                                                  className="h-6 w-6 rounded-full object-cover ring-1 ring-border"
-                                                />
-                                              ) : (
-                                                <span
-                                                  aria-hidden="true"
-                                                  className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[9px] font-black text-muted-foreground ring-1 ring-border"
-                                                >
-                                                  {managerName.charAt(0).toLocaleUpperCase()}
-                                                </span>
-                                              )}
-                                              <span className="min-w-0">
-                                                <span className="block truncate text-[11px] font-semibold leading-tight text-foreground">
-                                                  {manager?.teamName ?? `Đội #${member.entryId}`}
-                                                </span>
-                                                <span className="mt-0.5 block truncate text-[9px] leading-none text-muted-foreground">
-                                                  {managerName}
-                                                </span>
-                                              </span>
-                                              <span className="min-w-7 rounded-md bg-muted px-1.5 py-0.5 text-center font-mono text-[10px] font-black text-foreground">
-                                                {member.points}
-                                              </span>
-                                            </li>
-                                          );
-                                        })}
-                                      </ul>
-                                    </section>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-                        </article>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </section>
+                  return (
+                    <div
+                      key={week.gw}
+                      role="row"
+                      className="grid min-h-10 grid-cols-[40px_minmax(0,1fr)_40px_minmax(0,1fr)] items-center gap-1 border-b px-3 py-2 font-mono text-sm last:border-b-0"
+                    >
+                      <span className="text-xs font-bold text-muted-foreground">{week.gw}</span>
+                      <span className="flex items-center gap-1">
+                        <span className={scoreClass("left")}>{week.leftPoints}</span>
+                        {week.winner === "left" && trophy}
+                      </span>
+                      <span className={`text-center font-sans text-[11px] ${week.winner === "draw" ? "font-bold text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`}>
+                        {week.winner === "draw" ? "Hòa" : "–"}
+                      </span>
+                      <span className="flex items-center justify-end gap-1">
+                        {week.winner === "right" && trophy}
+                        <span className={scoreClass("right")}>{week.rightPoints}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>

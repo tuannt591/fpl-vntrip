@@ -49,6 +49,8 @@ export type PickWithLive = Pick & {
     form: number;
     pointsPerGame: number;
     chanceOfPlaying: number | null;
+    /** FPL's own expected points for the current GW (ep_this), null if missing. */
+    expectedPoints?: number | null;
   };
 };
 
@@ -170,10 +172,18 @@ export type ManagerWeeklyHistory = {
   transferCost: number;
   totalPoints: number;
   leagueRank: number;
+  /** FPL overall rank after this GW (null if FPL did not return one). */
+  overallRank?: number | null;
 };
 
 export type ManagerGameweekStat = {
   entry: number;
+  /** Latest FPL overall rank (may be the live GW). */
+  overallRank?: number | null;
+  /** Overall rank of the GW before, to show movement. */
+  previousOverallRank?: number | null;
+  /** GW that overallRank belongs to. */
+  overallRankGameweek?: number | null;
   weeklyHistory: ManagerWeeklyHistory[];
   firstWeeks: ManagerGameweekScore[];
   lastWeeks: ManagerGameweekScore[];
@@ -187,4 +197,72 @@ export type ManagerGameweekStatsData = {
   fromGameweek: number;
   toGameweek: number;
   managers: ManagerGameweekStat[];
+};
+
+/** One FPL league row of a manager (from /entry/{id}/ leagues). */
+export type ManagerLeagueRank = {
+  id: number;
+  name: string;
+  /** League name as returned by FPL (e.g. "Vietnam", "Man Utd"). */
+  displayName: string;
+  /** Extra explanation shown under the name (e.g. Second Chance start GW). */
+  note: string | null;
+  rank: number | null;
+  lastRank: number | null;
+  rankCount: number | null;
+  /** rank / rankCount in %, e.g. 26.9 -> "Top 27%". */
+  topPercent: number | null;
+};
+
+export type ManagerLeaguesResponse = {
+  entry: number;
+  teamName: string;
+  /** GW the ranks belong to (FPL current_event). */
+  gameweek: number | null;
+  /** All system leagues, Overall first (private leagues and H2H excluded). */
+  leagues: ManagerLeagueRank[];
+};
+
+/** One row of a league's top 50 (classic league standings page 1). */
+export type LeagueStandingRow = {
+  entry: number;
+  entryName: string;
+  playerName: string;
+  rank: number;
+  lastRank: number;
+  total: number;
+  eventTotal: number;
+};
+
+export type LeagueTopResponse = {
+  league: { id: number; name: string };
+  /** Entry of our league member the user came from (used for access checks). */
+  via: number;
+  results: LeagueStandingRow[];
+  currentGW: number;
+};
+
+/** A manager's squad for one GW (any manager: our 8 members or a league top 50). */
+export type GameweekSquadResponse = {
+  entry: LeaderboardEntry;
+  /** GW of this squad. */
+  gameweek: number;
+  /** Current FPL GW (latest selectable). */
+  currentGW: number;
+  /** First GW the manager had a team (FPL started_event). */
+  firstGW: number;
+};
+
+/** League shown in the "Top FPL" tab of Managers. */
+export type FeaturedLeague = {
+  key: "overall" | "vietnam";
+  id: number;
+  name: string;
+  rankCount: number | null;
+};
+
+export type FeaturedLeaguesResponse = {
+  /** A league member that plays in these leagues (used as `via` for top 50). */
+  via: number;
+  leagues: FeaturedLeague[];
 };

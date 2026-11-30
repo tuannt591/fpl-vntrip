@@ -4,6 +4,9 @@ import Image from "next/image";
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
+import { GameweekSquadView } from "@/components/gameweek-squad-view";
+import { ManagerLeagueRanks } from "@/components/manager-league-ranks";
+import { getCachedMemberSquad, loadMemberSquad } from "@/lib/tab-data";
 import {
   Dialog,
   DialogContent,
@@ -16,6 +19,7 @@ import type {
   ManagerGameweekStatsData,
   ManagerWeeklyHistory,
 } from "@/types/fantasy";
+import { formatCompactRank, formatRank } from "@/lib/rank-format";
 
 type ManagerWeeklyDetailProps = {
   managers: LeaderboardEntry[];
@@ -157,15 +161,18 @@ function ManagerWeeklyHistoryTable({
         </div>
       </div>
       <div className="overflow-hidden rounded-2xl border">
-        <div className="grid grid-cols-[42px_minmax(0,1fr)_44px] items-center gap-2 border-b bg-muted/35 px-3 py-2 text-[9px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
-          <span>GW</span><span>Điểm</span><span className="text-right">Hạng</span>
+        <div className="grid grid-cols-[42px_minmax(0,1fr)_64px_44px] items-center gap-2 border-b bg-muted/35 px-3 py-2 text-[9px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
+          <span>GW</span><span>Điểm</span><span className="text-right" title="Hạng Overall FPL">OR</span><span className="text-right">Hạng</span>
         </div>
         {[...weeks].reverse().map((week) => (
-          <div key={week.gameweek} className="grid min-h-10 grid-cols-[42px_minmax(0,1fr)_44px] items-center gap-2 border-b px-3 py-2 last:border-b-0">
+          <div key={week.gameweek} className="grid min-h-10 grid-cols-[42px_minmax(0,1fr)_64px_44px] items-center gap-2 border-b px-3 py-2 last:border-b-0">
             <span className="font-mono text-xs font-black">{week.gameweek}</span>
             <span className="min-w-0 font-mono text-sm font-black text-foreground">
               {week.points.toLocaleString()}
               {week.transferCost > 0 && <span className="ml-1.5 rounded bg-destructive/10 px-1 py-0.5 font-sans text-[9px] font-bold text-destructive">−{week.transferCost}</span>}
+            </span>
+            <span className="text-right font-mono text-[11px] font-bold text-muted-foreground" title={week.overallRank ? `Hạng Overall: ${formatRank(week.overallRank)}` : undefined}>
+              {week.overallRank ? formatCompactRank(week.overallRank) : "—"}
             </span>
             <span className="justify-self-end rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] font-black text-muted-foreground">#{week.leagueRank}</span>
           </div>
@@ -177,6 +184,7 @@ function ManagerWeeklyHistoryTable({
 
 export function ManagerWeeklyDetail({ managers, stats, selectedEntryId, onClose }: ManagerWeeklyDetailProps) {
   const [page, setPage] = useState(0);
+  const [view, setView] = useState<"weekly" | "squad" | "leagues">("weekly");
   const manager = managers.find((item) => item.entry === selectedEntryId) ?? null;
   const managerStats = manager ? stats?.managers.find((item) => item.entry === manager.entry) ?? null : null;
   const weeklyHistory = managerStats?.weeklyHistory ?? [];
@@ -185,7 +193,10 @@ export function ManagerWeeklyDetail({ managers, stats, selectedEntryId, onClose 
   const start = Math.max(0, weeklyHistory.length - (visiblePage + 1) * 8);
   const pageWeeks = weeklyHistory.slice(start, weeklyHistory.length - visiblePage * 8);
 
-  useEffect(() => setPage(0), [selectedEntryId]);
+  useEffect(() => {
+    setPage(0);
+    setView("weekly");
+  }, [selectedEntryId]);
 
   if (!manager || !managerStats) return null;
 
@@ -195,7 +206,7 @@ export function ManagerWeeklyDetail({ managers, stats, selectedEntryId, onClose 
         bottomSheet
         overlayClassName="!bg-black/35 backdrop-blur-sm"
         onMobileSwipeDown={onClose}
-        className="max-h-[86dvh] rounded-t-3xl border-x-0 border-b-0 max-sm:data-[state=closed]:![--tw-exit-scale:1] max-sm:data-[state=closed]:![--tw-exit-translate-x:0] max-sm:data-[state=closed]:![--tw-exit-translate-y:100%] max-sm:data-[state=open]:![--tw-enter-scale:1] max-sm:data-[state=open]:![--tw-enter-translate-x:0] max-sm:data-[state=open]:![--tw-enter-translate-y:100%] sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:max-h-[85dvh] sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border"
+        className="h-[86dvh] max-h-[86dvh] rounded-t-3xl border-x-0 border-b-0 max-sm:data-[state=closed]:![--tw-exit-scale:1] max-sm:data-[state=closed]:![--tw-exit-translate-x:0] max-sm:data-[state=closed]:![--tw-exit-translate-y:100%] max-sm:data-[state=open]:![--tw-enter-scale:1] max-sm:data-[state=open]:![--tw-enter-translate-x:0] max-sm:data-[state=open]:![--tw-enter-translate-y:100%] sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:h-[min(85dvh,760px)] sm:max-h-[85dvh] sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border"
       >
         <div className="shrink-0 border-b bg-gradient-to-br from-primary/[0.14] via-primary/[0.045] to-transparent px-4 pb-4 pt-0 sm:px-6 sm:pb-5 sm:pt-5">
           <div aria-hidden data-bottom-sheet-drag-handle className="flex h-8 w-full touch-none items-center justify-center sm:hidden"><span className="bottom-sheet-drag-indicator" /></div>
@@ -205,10 +216,45 @@ export function ManagerWeeklyDetail({ managers, stats, selectedEntryId, onClose 
               <div className="min-w-0"><DialogTitle className="truncate">{manager.teamName}</DialogTitle><DialogDescription className="truncate">{manager.manager}</DialogDescription></div>
             </div>
           </DialogHeader>
+          <div
+            role="tablist"
+            aria-label="Chọn nội dung chi tiết manager"
+            className="mt-3 grid grid-cols-3 rounded-xl bg-muted p-1 text-[11px] font-bold"
+          >
+            {([
+              ["weekly", "Điểm theo GW"],
+              ["squad", "Đội hình"],
+              ["leagues", "Thứ hạng FPL"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={view === value}
+                onClick={() => setView(value)}
+                className={`truncate rounded-lg px-1.5 py-1.5 transition-colors ${view === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:py-5">
-          <ManagerWeeklyChart weeks={pageWeeks} />
-          <ManagerWeeklyHistoryTable weeks={pageWeeks} page={visiblePage} totalPages={totalPages} onPageChange={setPage} />
+          {view === "leagues" ? (
+            <ManagerLeagueRanks entryId={manager.entry} />
+          ) : view === "squad" ? (
+            <GameweekSquadView
+              key={manager.entry}
+              scopeKey={`member:${manager.entry}`}
+              readCache={(gw) => getCachedMemberSquad(manager.entry, gw)}
+              load={(gw, force) => loadMemberSquad(manager.entry, gw, force)}
+            />
+          ) : (
+            <>
+              <ManagerWeeklyChart weeks={pageWeeks} />
+              <ManagerWeeklyHistoryTable weeks={pageWeeks} page={visiblePage} totalPages={totalPages} onPageChange={setPage} />
+            </>
+          )}
         </div>
       </DialogContent>
     </Dialog>

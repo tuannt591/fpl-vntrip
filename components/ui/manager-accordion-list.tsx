@@ -8,6 +8,10 @@ import { LeaderboardEntry, PickWithLive, PlayerMatchStatus } from "@/types/fanta
 
 interface ManagerAccordionListProps {
   managers: LeaderboardEntry[];
+  /** Entry ids (as strings) expanded on first render, e.g. a single squad view. */
+  defaultOpenItems?: string[];
+  /** Show the rank badge in each header (hidden in single-squad views). */
+  showRank?: boolean;
 }
 
 type SquadView = "list" | "pitch";
@@ -112,9 +116,11 @@ function PlayerAvatar({
 
 export const ManagerAccordionList = ({
   managers,
+  defaultOpenItems = [],
+  showRank = true,
 }: ManagerAccordionListProps) => {
   const [selectedPlayer, setSelectedPlayer] = useState<any | null>(null);
-  const [openItems, setOpenItems] = useState<string[]>([]);
+  const [openItems, setOpenItems] = useState<string[]>(defaultOpenItems);
   const [selectedAvatar, setSelectedAvatar] = useState<{ src: string; name: string } | null>(null);
   const [squadViews, setSquadViews] = useState<Record<string, SquadView>>({});
   const CHIP_CONFIG: Record<string, { label: string; className: string }> = {
@@ -523,9 +529,11 @@ export const ManagerAccordionList = ({
               <AccordionTrigger className="w-full items-center gap-2 rounded-xl py-2.5 text-xs sm:py-3 sm:text-sm">
                 <div className="flex min-w-0 flex-1 flex-col gap-2 text-left">
                   <div className="flex min-w-0 items-center gap-2">
-                    <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-black sm:h-8 sm:w-8 ${getRankClass(entry.rank)}`}>
-                      {entry.rank}
-                    </div>
+                    {showRank && (
+                      <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-black sm:h-8 sm:w-8 ${getRankClass(entry.rank)}`}>
+                        {entry.rank}
+                      </div>
+                    )}
 
                     {entry.managerAvatar && (
                       <Image
@@ -705,11 +713,11 @@ export const ManagerAccordionList = ({
                                 <span className={`shrink-0 text-[9px] sm:text-[10px] font-bold px-1 py-0.5 rounded ${posBadge.className}`}>
                                   {posBadge.label}
                                 </span>
-                                <span className={`flex-1 truncate text-[11px] sm:text-xs font-medium ${isAutoSubOut ? 'text-red-500 dark:text-red-400' : 'text-black dark:text-white'}`}>
-                                  {isAutoSubOut && <ArrowDown className="mr-0.5 inline h-3 w-3 align-[-1px] text-rose-500" aria-label="Đã được thay ra tự động" />}
-                                  {pick.elementName}&nbsp;
-                                  {pick.is_captain && <span className="text-yellow-600 font-bold">(C)</span>}
-                                  {pick.is_vice_captain && <span className="text-muted-foreground">(VC)</span>}
+                                <span className={`flex min-w-0 flex-1 items-center gap-1 text-[11px] sm:text-xs font-medium ${isAutoSubOut ? 'text-red-500 dark:text-red-400' : 'text-black dark:text-white'}`}>
+                                  {isAutoSubOut && <ArrowDown className="h-3 w-3 shrink-0 text-rose-500" aria-label="Đã được thay ra tự động" />}
+                                  <span className="min-w-0 truncate" title={pick.elementName}>{pick.elementName}</span>
+                                  {pick.is_captain && <span className="shrink-0 text-yellow-600 font-bold">(C)</span>}
+                                  {pick.is_vice_captain && <span className="shrink-0 text-muted-foreground">(VC)</span>}
                                 </span>
                                 <span className={`font-mono font-bold text-xs sm:text-sm ${allMatchesNotStarted ? 'text-orange-500' : point >= 0 ? 'text-green-700' : 'text-red-500'}`}>
                                   {allMatchesNotStarted ? <>--</> : point}

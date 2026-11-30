@@ -4,8 +4,11 @@ import Image from "next/image";
 import { useState } from "react";
 import { ChevronRight, Trophy } from "lucide-react";
 
+import { FplTopLeaguesTab } from "@/components/fpl-top-leagues-tab";
 import { ManagerGameweekStats } from "@/components/manager-gameweek-stats";
 import { ManagerWeeklyDetail } from "@/components/manager-weekly-detail";
+import { RankChange } from "@/components/ui/rank-change";
+import { formatCompactRank, formatRank, getRankMovement } from "@/lib/rank-format";
 import type {
   LeaderboardEntry,
   ManagerGameweekStatsData,
@@ -36,7 +39,7 @@ export function ManagerLeagueLeaderboard({
   myEntryId,
   managerGameweekStats,
 }: ManagerLeagueLeaderboardProps) {
-  const [view, setView] = useState<"standings" | "gameweek-stats">("standings");
+  const [view, setView] = useState<"standings" | "gameweek-stats" | "top-fpl">("standings");
   const [selectedEntryId, setSelectedEntryId] = useState<number | null>(null);
   const rankedManagers = [...managers].sort(
     (first, second) => first.leagueRank - second.leagueRank,
@@ -46,7 +49,7 @@ export function ManagerLeagueLeaderboard({
     : "Chưa có Gameweek hoàn tất";
 
   return (
-    <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
+    <section className="scroll-mt-[calc(4rem+env(safe-area-inset-top))] overflow-clip rounded-2xl border bg-card shadow-sm md:scroll-mt-4">
       <div className="flex flex-col gap-3 border-b bg-muted/25 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -57,14 +60,16 @@ export function ManagerLeagueLeaderboard({
             <p className="truncate text-[10px] text-muted-foreground sm:text-xs">
               {view === "standings"
                 ? `Theo tổng điểm mùa · ${rankedManagers.length} manager · GW ${currentGameweek}`
-                : `Nhất & Bét tuần · ${gameweekRange}`}
+                : view === "gameweek-stats"
+                  ? `Nhất & Bét tuần · ${gameweekRange}`
+                  : "Top 50 Overall & Vietnam"}
             </p>
           </div>
         </div>
         <div
           role="tablist"
           aria-label="Chế độ xem manager"
-          className="grid w-full shrink-0 grid-cols-2 rounded-xl bg-muted p-1 text-[11px] font-bold sm:w-auto"
+          className="grid w-full shrink-0 grid-cols-3 rounded-xl bg-muted p-1 text-[11px] font-bold sm:w-auto"
         >
           <button
             type="button"
@@ -84,10 +89,21 @@ export function ManagerLeagueLeaderboard({
           >
             Nhất &amp; Bét GW
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "top-fpl"}
+            onClick={() => setView("top-fpl")}
+            className={`rounded-lg px-2.5 py-1.5 transition-colors ${view === "top-fpl" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            Top FPL
+          </button>
         </div>
       </div>
 
-      {view === "gameweek-stats" ? (
+      {view === "top-fpl" ? (
+        <FplTopLeaguesTab memberEntries={managers.map((manager) => manager.entry)} />
+      ) : view === "gameweek-stats" ? (
         <ManagerGameweekStats
           embedded
           managers={managers}
@@ -113,6 +129,10 @@ export function ManagerLeagueLeaderboard({
           {rankedManagers.map((manager, index) => {
             const isLast = index === rankedManagers.length - 1;
             const isMe = myEntryId === manager.entry;
+            const rankStats = managerGameweekStats?.managers.find(
+              (item) => item.entry === manager.entry,
+            );
+            const overallRank = rankStats?.overallRank ?? null;
 
             return (
               <button
@@ -161,6 +181,19 @@ export function ManagerLeagueLeaderboard({
                   </div>
                   <div className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground sm:text-xs">
                     <p className="min-w-0 flex-1 truncate">{manager.manager}</p>
+                    {overallRank && (
+                      <span
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/70 px-1 py-0.5 text-[9px] sm:text-[10px]"
+                        title={`Hạng Overall FPL: ${formatRank(overallRank)}`}
+                      >
+                        <span className="font-bold text-muted-foreground">OR</span>
+                        <span className="font-mono font-bold text-foreground">{formatCompactRank(overallRank)}</span>
+                        <RankChange
+                          movement={getRankMovement(overallRank, rankStats?.previousOverallRank)}
+                          className="text-[9px] sm:text-[10px]"
+                        />
+                      </span>
+                    )}
                     <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1 py-0.5 text-[9px] font-bold text-primary transition-colors group-hover:bg-primary/10 group-hover:text-primary group-focus-visible:bg-primary/10">
                       <span className="hidden sm:inline">Chi tiết</span>
                       <ChevronRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" aria-hidden />

@@ -3,6 +3,10 @@ import type {
   TeamWeeklyData,
   LeaderboardEntry,
   ManagerGameweekStatsData,
+  ManagerLeaguesResponse,
+  LeagueTopResponse,
+  GameweekSquadResponse,
+  FeaturedLeaguesResponse,
 } from "@/types/fantasy";
 import type {
   AppProfile,
@@ -23,6 +27,10 @@ export type FantasyLeaderboardResponse = {
   currentGW: number;
   teamWeeklyData?: TeamWeeklyData | null;
   managerGameweekStats?: ManagerGameweekStatsData | null;
+  /** Managers whose data could not be loaded from FPL (after retries). */
+  missingEntries?: { entry: number; manager: string; teamName: string }[];
+  /** Other data-quality warnings to show to the user. */
+  warnings?: string[];
   error?: string;
 };
 
@@ -122,6 +130,97 @@ export function loadMatches(force = false) {
     MATCHES_KEY,
     () => fetchJson<MatchesResponse>("/api/h2h/matches"),
     H2H_STALE_TIME,
+    force,
+  );
+}
+
+const MANAGER_LEAGUES_STALE_TIME = 5 * 60_000;
+
+export function getCachedManagerLeagues(entryId: number) {
+  return readClientData<ManagerLeaguesResponse>(`manager-leagues:${entryId}`);
+}
+
+export function loadManagerLeagues(entryId: number, force = false) {
+  return loadClientData(
+    `manager-leagues:${entryId}`,
+    () => fetchJson<ManagerLeaguesResponse>(`/api/fantasy-vntrip/manager/${entryId}/leagues`),
+    MANAGER_LEAGUES_STALE_TIME,
+    force,
+  );
+}
+
+export function getCachedLeagueTop(leagueId: number, via: number) {
+  return readClientData<LeagueTopResponse>(`league-top:${leagueId}:${via}`);
+}
+
+export function loadLeagueTop(leagueId: number, via: number, force = false) {
+  return loadClientData(
+    `league-top:${leagueId}:${via}`,
+    () => fetchJson<LeagueTopResponse>(`/api/fantasy-vntrip/leagues/${leagueId}?via=${via}`),
+    60_000,
+    force,
+  );
+}
+
+const squadKey = (scope: string, gw: number | null) => `squad:${scope}:${gw ?? "current"}`;
+const squadStaleTime = (gw: number | null) => (gw === null ? 30_000 : 10 * 60_000);
+
+export function getCachedLeagueEntrySquad(
+  leagueId: number,
+  entryId: number,
+  via: number,
+  gw: number | null,
+) {
+  return readClientData<GameweekSquadResponse>(squadKey(`league:${leagueId}:${entryId}:${via}`, gw));
+}
+
+/** Squad of a league top-50 manager; gw null = current GW. */
+export function loadLeagueEntrySquad(
+  leagueId: number,
+  entryId: number,
+  via: number,
+  gw: number | null,
+  force = false,
+) {
+  const query = new URLSearchParams({ via: String(via) });
+  if (gw !== null) query.set("gw", String(gw));
+  return loadClientData(
+    squadKey(`league:${leagueId}:${entryId}:${via}`, gw),
+    () =>
+      fetchJson<GameweekSquadResponse>(
+        `/api/fantasy-vntrip/leagues/${leagueId}/entries/${entryId}?${query}`,
+      ),
+    squadStaleTime(gw),
+    force,
+  );
+}
+
+export function getCachedMemberSquad(entryId: number, gw: number | null) {
+  return readClientData<GameweekSquadResponse>(squadKey(`member:${entryId}`, gw));
+}
+
+/** Squad of one of our 8 members; gw null = current GW. */
+export function loadMemberSquad(entryId: number, gw: number | null, force = false) {
+  return loadClientData(
+    squadKey(`member:${entryId}`, gw),
+    () =>
+      fetchJson<GameweekSquadResponse>(
+        `/api/fantasy-vntrip/manager/${entryId}/squad${gw !== null ? `?gw=${gw}` : ""}`,
+      ),
+    squadStaleTime(gw),
+    force,
+  );
+}
+
+export function getCachedFeaturedLeagues() {
+  return readClientData<FeaturedLeaguesResponse>("featured-leagues");
+}
+
+export function loadFeaturedLeagues(force = false) {
+  return loadClientData(
+    "featured-leagues",
+    () => fetchJson<FeaturedLeaguesResponse>("/api/fantasy-vntrip/top-leagues"),
+    5 * 60_000,
     force,
   );
 }
