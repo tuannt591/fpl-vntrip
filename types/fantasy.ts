@@ -174,6 +174,12 @@ export type ManagerWeeklyHistory = {
   leagueRank: number;
   /** FPL overall rank after this GW (null if FPL did not return one). */
   overallRank?: number | null;
+  /** Rank of this GW's points among the league members (1 = most points that GW). */
+  gameweekRank?: number;
+  /** True when another member had the same points that GW (đồng hạng). */
+  gameweekRankShared?: boolean;
+  /** FPL worldwide rank of this GW's points only. */
+  overallGameweekRank?: number | null;
 };
 
 export type ManagerGameweekStat = {

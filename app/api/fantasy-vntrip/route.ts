@@ -111,6 +111,8 @@ type GameweekPoints = {
   points: number;
   transferCost: number;
   overallRank: number | null;
+  /** FPL rank of this GW's points among all managers (history `rank`). */
+  overallGameweekRank: number | null;
 };
 
 function getNetGameweekPoints(history: any): Map<number, GameweekPoints> {
@@ -127,10 +129,15 @@ function getNetGameweekPoints(history: any): Map<number, GameweekPoints> {
       Number.isFinite(transferCost)
     ) {
       const overallRank = Number(event?.overall_rank);
+      const overallGameweekRank = Number(event?.rank);
       pointsByGameweek.set(gameweek, {
         points: points - transferCost,
         transferCost,
         overallRank: Number.isSafeInteger(overallRank) && overallRank > 0 ? overallRank : null,
+        overallGameweekRank:
+          Number.isSafeInteger(overallGameweekRank) && overallGameweekRank > 0
+            ? overallGameweekRank
+            : null,
       });
     }
   }
@@ -194,6 +201,20 @@ async function getManagerGameweekStats(
     const topCount = weeklyScores.filter((item) => item.points === highestPoints).length;
     const bottomCount = weeklyScores.filter((item) => item.points === lowestPoints).length;
 
+    // Rank of each manager's points within this GW only. Ties share a rank,
+    // except the lowest score: it is always the last place (#N), exactly like
+    // "Bét tuần" counts every manager tied on the lowest points.
+    const gameweekRankByEntry = new Map<number, { rank: number; shared: boolean }>();
+    const sortedWeek = [...weeklyScores].sort((first, second) => second.points - first.points);
+    sortedWeek.forEach((item, index) => {
+      const shared = weeklyScores.filter((other) => other.points === item.points).length > 1;
+      const isLast = item.points === lowestPoints && highestPoints !== lowestPoints;
+      const rank = isLast
+        ? weeklyScores.length
+        : sortedWeek.findIndex((other) => other.points === item.points) + 1;
+      gameweekRankByEntry.set(item.entryId, { rank, shared });
+    });
+
     weeklyScores.forEach(({ entryId, points }) => {
       cumulativePointsByEntry.set(
         entryId,
@@ -218,7 +239,7 @@ async function getManagerGameweekStats(
         previousPoints = totalPoints;
       });
 
-    weeklyScores.forEach(({ entryId, points, transferCost, overallRank }) => {
+    weeklyScores.forEach(({ entryId, points, transferCost, overallRank, overallGameweekRank }) => {
       const score: ManagerGameweekScore = {
         gameweek,
         points,
@@ -234,6 +255,9 @@ async function getManagerGameweekStats(
         totalPoints: cumulativePointsByEntry.get(entryId) ?? points,
         leagueRank: leagueRankByEntry.get(entryId) ?? entryIds.length,
         overallRank,
+        gameweekRank: gameweekRankByEntry.get(entryId)?.rank ?? weeklyScores.length,
+        gameweekRankShared: gameweekRankByEntry.get(entryId)?.shared ?? false,
+        overallGameweekRank,
       });
 
       // A full-league tie should not count as both Nhất tuần and Bét tuần.
