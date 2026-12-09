@@ -23,7 +23,6 @@ import type {
 type ManagerGameweekStatsProps = {
   managers: LeaderboardEntry[];
   stats: ManagerGameweekStatsData | null | undefined;
-  myEntryId?: number;
   embedded?: boolean;
 };
 
@@ -333,7 +332,6 @@ function ManagerWeeklyHistoryTable({
 export function ManagerGameweekStats({
   managers,
   stats,
-  myEntryId,
   embedded = false,
 }: ManagerGameweekStatsProps) {
   const [selectedEntryId, setSelectedEntryId] = useState<number | null>(null);
@@ -394,7 +392,6 @@ export function ManagerGameweekStats({
 
       {rankedManagers.map((manager, index) => {
         const managerStats = statsByEntry.get(manager.entry)!;
-        const isMe = myEntryId === manager.entry;
         const isFirstWeekLeader =
           managerStats.firstWeeks.length > 0 &&
           managerStats.firstWeeks.length === highestFirstWeekCount;
@@ -409,9 +406,8 @@ export function ManagerGameweekStats({
               onClick={() => setSelectedEntryId(manager.entry)}
               className={cn(
                 "group grid min-h-[60px] w-full grid-cols-[30px_minmax(0,1fr)_62px_62px] items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset sm:grid-cols-[42px_minmax(0,1fr)_100px_100px] sm:px-4",
-                isMe && "border-l-2 border-l-primary bg-primary/[0.07]",
-                isFirstWeekLeader && !isMe && "bg-amber-500/[0.035]",
-                isLastWeekLeader && !isFirstWeekLeader && !isMe && "bg-rose-500/[0.035]",
+                isFirstWeekLeader && "bg-amber-500/[0.035]",
+                isLastWeekLeader && !isFirstWeekLeader && "bg-rose-500/[0.035]",
               )}
               aria-label={`Xem thống kê Gameweek của ${manager.teamName}`}
             >
@@ -436,11 +432,6 @@ export function ManagerGameweekStats({
                 <span className="min-w-0">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-xs font-semibold sm:text-sm">{manager.teamName}</span>
-                    {isMe && (
-                      <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-primary-foreground">
-                        Bạn
-                      </span>
-                    )}
                   </span>
                   <span className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground sm:text-xs">
                     <span className="min-w-0 flex-1 truncate">{manager.manager}</span>

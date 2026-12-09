@@ -51,7 +51,7 @@ async function fetchBootstrapData(): Promise<FplBootstrapStatic> {
 /**
  * Returns a process-local, short-lived copy of bootstrap-static.
  *
- * The in-flight request is shared so concurrent leaderboard and H2H requests
+ * The in-flight request is shared so concurrent requests
  * do not create duplicate upstream calls on a cold cache.
  */
 export async function getFplBootstrapStatic(): Promise<FplBootstrapStatic> {

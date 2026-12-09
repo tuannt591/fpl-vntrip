@@ -24,10 +24,13 @@ async function getEntryHistory(entryId: number): Promise<any> {
 
 // Team win/loss only counts gameweeks whose scores are final (completedGameweek),
 // using net points (after transfer hits) - same as the official FPL GW score.
-async function getWeeklyTeamResults(completedGameweek: number): Promise<any> {
+async function getWeeklyTeamResults(
+  completedGameweek: number,
+  loadEntryHistory: typeof getEntryHistory,
+): Promise<any> {
   try {
     const allEntryIds = Object.values(TEAMS_CONFIG).flat();
-    const histories = await Promise.all(allEntryIds.map(id => getEntryHistory(id)));
+    const histories = await Promise.all(allEntryIds.map(loadEntryHistory));
 
     const historyMap: Record<number, any[]> = {};
     allEntryIds.forEach((entryId, index) => {
@@ -148,6 +151,7 @@ function getNetGameweekPoints(history: any): Map<number, GameweekPoints> {
 async function getManagerGameweekStats(
   leagueEntries: any[],
   completedGameweek: number,
+  loadEntryHistory: typeof getEntryHistory,
 ): Promise<ManagerGameweekStatsData> {
   const entryIds = leagueEntries
     .map((entry) => Number(entry?.entry))
@@ -169,7 +173,7 @@ async function getManagerGameweekStats(
   }
 
   const histories = await Promise.all(
-    entryIds.map(async (entryId) => [entryId, await getEntryHistory(entryId)] as const),
+    entryIds.map(async (entryId) => [entryId, await loadEntryHistory(entryId)] as const),
   );
   const scoresByEntry = new Map(
     histories.map(([entryId, history]) => [entryId, getNetGameweekPoints(history)]),
@@ -323,11 +327,21 @@ async function getManagerGameweekStats(
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const leagueId = searchParams.get('leagueId') || '314';
-  // const pageId = searchParams.get('pageId') || '1';
   const phase = searchParams.get('phase') || '1';
   const gw = searchParams.get('gw') || '0';
 
+  const historiesByEntry = new Map<number, ReturnType<typeof getEntryHistory>>();
+  const loadEntryHistory: typeof getEntryHistory = (entryId) => {
+    const existingRequest = historiesByEntry.get(entryId);
+    if (existingRequest) return existingRequest;
+
+    const historyRequest = getEntryHistory(entryId);
+    historiesByEntry.set(entryId, historyRequest);
+    return historyRequest;
+  };
+
   try {
+    const leagueRequest = getLeagueData(leagueId, phase);
     const { currentEvent, elements, teams, events } = await getBootstrapData();
     const eventID = gw && parseInt(gw) > 0 ? parseInt(gw) : currentEvent;
 
@@ -344,11 +358,11 @@ export async function GET(request: NextRequest) {
       0,
     );
 
-    const [liveData, fixtureData, leagueData, teamWeeklyData] = await Promise.all([
+    const teamWeeklyRequest = getWeeklyTeamResults(completedGameweek, loadEntryHistory);
+    const [liveData, fixtureData, leagueData] = await Promise.all([
       getElementLiveByEventId(eventID),
       getFixturesByEventId(eventID, teams),
-      getLeagueData(leagueId, phase),
-      getWeeklyTeamResults(completedGameweek),
+      leagueRequest,
     ]);
 
     // Null checks — FPL API có thể block IP Vercel hoặc rate-limit
@@ -374,9 +388,13 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const managerGameweekStats = await getManagerGameweekStats(
-      leagueData.standings.results,
+    const leagueEntries = leagueData.standings.results.filter(
+      (entry: any) => !EXCLUDED_ENTRIES.includes(entry.entry),
+    );
+    const managerStatsRequest = getManagerGameweekStats(
+      leagueEntries,
       completedGameweek,
+      loadEntryHistory,
     );
 
     const liveContext = createLiveContext(eventID, elements, teams, liveData, fixtureData);
@@ -390,13 +408,37 @@ export async function GET(request: NextRequest) {
       number,
       { totalPoint: number; eventTotal: number; leagueRank: number }
     >();
+    const snapshotRequest = isPastGameweek
+      ? Promise.all(leagueEntries.map(async (entry: any) =>
+          [entry.entry, await loadEntryHistory(entry.entry)] as const,
+        ))
+      : Promise.resolve([]);
+
+    const missingEntries: { entry: number; manager: string; teamName: string }[] = [];
+    const squadsRequest = Promise.all(
+      leagueEntries.map(async (entry: any) => {
+        const result = await buildManagerSquad(entry, liveContext);
+        if (result.kind === 'notFound') return null;
+        if (result.kind === 'failed') {
+          console.warn(`[API] picksData is null for entry ${entry.entry} — skipping`);
+          missingEntries.push({
+            entry: entry.entry,
+            manager: entry.player_name,
+            teamName: entry.entry_name,
+          });
+          return null;
+        }
+        return result.data;
+      }),
+    );
+    const [squads, histories, teamWeeklyData, managerGameweekStats] = await Promise.all([
+      squadsRequest,
+      snapshotRequest,
+      teamWeeklyRequest,
+      managerStatsRequest,
+    ]);
+
     if (isPastGameweek) {
-      const leagueEntryIds: number[] = leagueData.standings.results
-        .map((entry: any) => entry.entry)
-        .filter((entryId: number) => !EXCLUDED_ENTRIES.includes(entryId));
-      const histories = await Promise.all(
-        leagueEntryIds.map(async (entryId) => [entryId, await getEntryHistory(entryId)] as const),
-      );
       const rows = histories.flatMap(([entryId, history]) => {
         const row = history?.current?.find((h: any) => h.event === eventID);
         return row
@@ -422,43 +464,15 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const missingEntries: { entry: number; manager: string; teamName: string }[] = [];
-
-    let entriesWithPicks = await Promise.all(
-      leagueData.standings.results
-        .filter((entry: any) => !EXCLUDED_ENTRIES.includes(entry.entry))
-        .map(async (entry: any) => {
-          const result = await buildManagerSquad(entry, liveContext);
-          if (result.kind === 'notFound') {
-            // No team for this GW - expected, not an error
-            return null;
-          }
-          if (result.kind === 'failed') {
-            console.warn(`[API] picksData is null for entry ${entry.entry} — skipping`);
-            missingEntries.push({
-              entry: entry.entry,
-              manager: entry.player_name,
-              teamName: entry.entry_name,
-            });
-            return null;
-          }
-          const snapshot = historySnapshotByEntry.get(entry.entry);
-          return snapshot
-            ? {
-              ...result.data,
-              leagueRank: snapshot.leagueRank,
-              totalPoint: snapshot.totalPoint,
-              eventTotal: snapshot.eventTotal,
-            }
-            : result.data;
-        }),
-    );
-
     // Filter out null entries (failed picks fetches)
-    entriesWithPicks = entriesWithPicks
+    const entriesWithPicks = squads
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       .sort((a, b) => b.gwPoint - a.gwPoint)
-      .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+      .map((entry, index) => ({
+        ...entry,
+        ...historySnapshotByEntry.get(entry.entry),
+        rank: index + 1,
+      }));
 
     // Add current gameweek to the response
     const enhancedData = {
