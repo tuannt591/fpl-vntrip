@@ -1,11 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { AuthSessionProvider } from "@/components/auth/auth-session-provider";
 import { cn } from "@/lib/utils";
-import { AppShell } from "@/components/layout/app-shell";
+import { Navbar } from "@/components/layout/navbar";
 import { ThemeProvider } from "@/components/layout/theme-provider";
 import { JsonLd } from "@/components/json-ld";
+import { CURRENT_PHASE, VNTRIP_LEAGUE_ID } from "@/lib/fpl-config";
+import { getFantasyLeaderboardUrl } from "@/lib/tab-data";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -62,6 +63,14 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi" suppressHydrationWarning>
+      <head>
+        <link
+          rel="preload"
+          as="fetch"
+          href={getFantasyLeaderboardUrl(VNTRIP_LEAGUE_ID, CURRENT_PHASE)}
+          crossOrigin="anonymous"
+        />
+      </head>
       <body
         className={cn("bg-background", inter.className)}
         suppressHydrationWarning
@@ -72,10 +81,9 @@ export default function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
-          <AuthSessionProvider>
-            <JsonLd />
-            <AppShell>{children}</AppShell>
-          </AuthSessionProvider>
+          <JsonLd />
+          <Navbar />
+          {children}
         </ThemeProvider>
       </body>
     </html>

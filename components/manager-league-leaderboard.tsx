@@ -17,7 +17,6 @@ import type {
 type ManagerLeagueLeaderboardProps = {
   managers: LeaderboardEntry[];
   currentGameweek: number;
-  myEntryId?: number;
   managerGameweekStats?: ManagerGameweekStatsData | null;
 };
 
@@ -36,7 +35,6 @@ function getRowClass(rank: number, isLast: boolean) {
 export function ManagerLeagueLeaderboard({
   managers,
   currentGameweek,
-  myEntryId,
   managerGameweekStats,
 }: ManagerLeagueLeaderboardProps) {
   const [view, setView] = useState<"standings" | "gameweek-stats" | "top-fpl">("standings");
@@ -108,7 +106,6 @@ export function ManagerLeagueLeaderboard({
           embedded
           managers={managers}
           stats={managerGameweekStats}
-          myEntryId={myEntryId}
         />
       ) : rankedManagers.length === 0 ? (
         <p className="px-4 py-10 text-center text-sm text-muted-foreground">
@@ -128,7 +125,6 @@ export function ManagerLeagueLeaderboard({
 
           {rankedManagers.map((manager, index) => {
             const isLast = index === rankedManagers.length - 1;
-            const isMe = myEntryId === manager.entry;
             const rankStats = managerGameweekStats?.managers.find(
               (item) => item.entry === manager.entry,
             );
@@ -139,11 +135,10 @@ export function ManagerLeagueLeaderboard({
                 type="button"
                 key={manager.entry}
                 role="row"
-                aria-label={isMe ? `${manager.teamName}, manager của bạn` : undefined}
                 onClick={() => {
                   setSelectedEntryId(manager.entry);
                 }}
-                className={`group grid min-h-[61px] w-full grid-cols-[34px_minmax(0,1fr)_44px_56px] items-center gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset last:border-b-0 sm:grid-cols-[42px_minmax(0,1fr)_64px_76px] sm:px-4 ${isMe ? "border-l-2 border-l-primary bg-primary/10 shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.2)]" : getRowClass(manager.leagueRank, isLast)}`}
+                className={`group grid min-h-[61px] w-full grid-cols-[34px_minmax(0,1fr)_44px_56px] items-center gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset last:border-b-0 sm:grid-cols-[42px_minmax(0,1fr)_64px_76px] sm:px-4 ${getRowClass(manager.leagueRank, isLast)}`}
               >
               <span
                 className={`flex h-7 w-7 items-center justify-center rounded-lg font-mono text-[10px] font-black sm:h-8 sm:w-8 sm:text-xs ${getRankClass(manager.leagueRank, isLast)}`}
@@ -173,11 +168,6 @@ export function ManagerLeagueLeaderboard({
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <p className="truncate text-xs font-semibold sm:text-sm">{manager.teamName}</p>
-                    {isMe && (
-                      <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-primary-foreground">
-                        Bạn
-                      </span>
-                    )}
                   </div>
                   <div className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground sm:text-xs">
                     <p className="min-w-0 flex-1 truncate">{manager.manager}</p>

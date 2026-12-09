@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from "next/dynamic";
 import { Check, ChevronLeft, ChevronRight, RefreshCw, Search, Trophy } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { ManagerAccordionList } from './ui/manager-accordion-list';
-import { ManagerLeagueLeaderboard } from './manager-league-leaderboard';
-import { useAuthSession } from "@/components/auth/auth-session-provider";
 import { Button } from './ui/button';
 import {
   FantasyLeaderboardContentSkeleton,
@@ -27,6 +26,11 @@ import {
   getCachedFantasyLeaderboardData,
   loadFantasyLeaderboardData,
 } from "@/lib/tab-data";
+
+const ManagerLeagueLeaderboard = dynamic(
+  () => import("./manager-league-leaderboard").then((module) => module.ManagerLeagueLeaderboard),
+  { loading: () => <FantasyLeaderboardContentSkeleton activeTab="managers" /> },
+);
 
 type TeamFilter = "all" | "Vinno" | "Americano";
 type HomeTab = "teams" | "managers";
@@ -286,7 +290,6 @@ function analyseMatchup(teams: TeamLiveScenario[]): ComebackAnalysis | null {
 }
 
 export const FantasyLeaderboard = () => {
-  const { session } = useAuthSession();
   const currentLeagueId = VNTRIP_LEAGUE_ID;
   const initialData = getCachedFantasyLeaderboardData(
     currentLeagueId,
@@ -373,6 +376,7 @@ export const FantasyLeaderboard = () => {
       setIsLoading(!cached || forceReload);
       setError(null);
       setSelectedTeamDialog(null);
+      if (cached?.fresh && !forceReload) return;
 
       try {
         const result = await loadFantasyLeaderboardData(
@@ -471,8 +475,8 @@ export const FantasyLeaderboard = () => {
   const canShowScenario =
     selectedGameweek === currentGW && hasRemainingFixture && teamLiveScenarios.length === 2;
   const comebackAnalysis = useMemo(
-    () => (hasRemainingFixture ? analyseMatchup(teamLiveScenarios) : null),
-    [hasRemainingFixture, teamLiveScenarios],
+    () => (isScenarioOpen && hasRemainingFixture ? analyseMatchup(teamLiveScenarios) : null),
+    [isScenarioOpen, hasRemainingFixture, teamLiveScenarios],
   );
   const activeScenarioTeam =
     teamLiveScenarios.find((team) => team.name === selectedScenarioTeam) ??
@@ -544,7 +548,10 @@ export const FantasyLeaderboard = () => {
                     <select
                       aria-label="Chọn Gameweek"
                       value={selectedGW || currentGW}
-                      onChange={(event) => setSelectedGW(Number(event.target.value))}
+                      onChange={(event) => {
+                        const gameweek = Number(event.target.value);
+                        setSelectedGW(gameweek === currentGW ? 0 : gameweek);
+                      }}
                       className="min-w-11 bg-transparent font-mono text-sm font-bold outline-none"
                     >
                       {Array.from({ length: currentGW }, (_, index) => currentGW - index).map((gw) => (
@@ -824,7 +831,6 @@ export const FantasyLeaderboard = () => {
                 <ManagerLeagueLeaderboard
                   managers={leaderboardData}
                   currentGameweek={currentGW}
-                  myEntryId={session?.manager?.entryId}
                   managerGameweekStats={managerGameweekStats}
                 />
               )}

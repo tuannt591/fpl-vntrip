@@ -49,11 +49,3 @@ export async function loadClientData<T>(
   cache.set(key, { ...entry, request });
   return request;
 }
-
-export function setClientData<T>(key: string, data: T, staleTime: number) {
-  cache.set(key, { data, expiresAt: Date.now() + staleTime });
-}
-
-export function clearClientData() {
-  cache.clear();
-}
